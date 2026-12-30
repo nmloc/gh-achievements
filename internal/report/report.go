@@ -73,7 +73,6 @@ func Build(user string, off Official, counts counters.Source) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	details, detailErrs := fetchDetails(user, off, profile.Earned)
 	listed := make(map[string]bool, len(profile.Earned))
 	for _, slug := range profile.Earned {
 		listed[slug] = true
@@ -85,7 +84,17 @@ func Build(user string, off Official, counts counters.Source) (*Report, error) {
 			flagFields = append(flagFields, h.GraphQLField)
 		}
 	}
-	facts, factsErr := counts.Facts(user, flagFields)
+
+	// Independent requests, so they run together: the slowest one sets the pace, not the sum.
+	b := builder{user: user, counts: counts, hidden: profile.Hidden, listed: listed}
+	var details map[string]*official.Detail
+	together(
+		func() { details, b.detailErrs = fetchDetails(user, off, profile.Earned) },
+		func() { b.facts, b.factsErr = counts.Facts(user, flagFields) },
+		func() { b.prs, b.prsErr = counts.MergedPRs(user) },
+		func() { b.owned.stars, b.owned.repo, b.owned.err = counts.MaxOwnedStars(user) },
+	)
+	b.incomplete = b.factsErr != nil || len(b.detailErrs) > 0
 
 	r := &Report{
 		User:               user,
@@ -93,9 +102,6 @@ func Build(user string, off Official, counts counters.Source) (*Report, error) {
 		Authenticated:      counts.IsAuthenticated(),
 		CatalogVerified:    catalog.LastVerified,
 	}
-	b := builder{user: user, counts: counts, facts: facts, factsErr: factsErr, hidden: profile.Hidden,
-		listed: listed, detailErrs: detailErrs, incomplete: factsErr != nil || len(detailErrs) > 0}
-
 	known := map[string]bool{}
 	for _, a := range catalog.Achievements {
 		known[a.Slug] = true
@@ -120,13 +126,38 @@ func Build(user string, off Official, counts counters.Source) (*Report, error) {
 
 	for _, h := range catalog.Highlights {
 		has := official.HasHighlight(profile.Highlights, h.Name)
-		if facts != nil && h.GraphQLField != "" && facts.Flags[h.GraphQLField] {
+		if b.facts != nil && h.GraphQLField != "" && b.facts.Flags[h.GraphQLField] {
 			has = true
 		}
 		r.Highlights = append(r.Highlights, HighlightRow{Name: h.Name, Earned: has})
 	}
 	r.Incomplete = b.incomplete
 	return r, nil
+}
+
+// together runs every f at once and waits for all. A panic in one is raised again here, on
+// the caller's goroutine, where the caller can recover it; left alone it would end the process.
+func together(fs ...func()) {
+	var wg sync.WaitGroup
+	panics := make(chan any, len(fs))
+	for _, f := range fs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() {
+				if p := recover(); p != nil {
+					panics <- p
+				}
+			}()
+			f()
+		}()
+	}
+	wg.Wait()
+	select {
+	case p := <-panics:
+		panic(p)
+	default:
+	}
 }
 
 // fetchDetails reads each badge's history. A failure belongs to its badge only: the
@@ -178,14 +209,13 @@ type builder struct {
 	detailErrs map[string]error
 	incomplete bool // see Report.Incomplete
 
-	prsOnce sync.Once
-	prs     counters.MergedPRs
-	prsErr  error
-}
-
-func (b *builder) mergedPRs() (counters.MergedPRs, error) {
-	b.prsOnce.Do(func() { b.prs, b.prsErr = b.counts.MergedPRs(b.user) })
-	return b.prs, b.prsErr
+	prs    counters.MergedPRs
+	prsErr error
+	owned  struct { // the most starred repository the user owns
+		stars int
+		repo  string
+		err   error
+	}
 }
 
 func (b *builder) row(a catalog.Achievement, d *official.Detail) Row {
@@ -261,7 +291,7 @@ func (b *builder) stand(row *Row, count int, source progress.Source) {
 }
 
 func (b *builder) pullShark(row *Row) {
-	prs, err := b.mergedPRs()
+	prs, err := b.prs, b.prsErr
 	if err != nil {
 		b.incomplete = true
 		row.Notes = append(row.Notes, "could not count: "+err.Error())
@@ -330,7 +360,7 @@ func (b *builder) starstruck(row *Row) {
 			}
 		}
 	}
-	stars, repo, err := b.counts.MaxOwnedStars(b.user)
+	stars, repo, err := b.owned.stars, b.owned.repo, b.owned.err
 	if err != nil {
 		b.incomplete = true
 		row.Notes = append(row.Notes, "could not count: "+err.Error())
