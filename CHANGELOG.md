@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.1
+
+- Maintenance release: updated go-gh, the GitHub CLI library, to 2.17.1, and the GitHub Actions that test, build and deploy the project. Nothing changes in the report.
+
 ## v0.3.0
 
 - Faster reports: requests run at the same time, the most starred repository takes one request instead of one per 100 repositories, and accounts with more than 1000 merged pull requests no longer load a list that cannot be used.
