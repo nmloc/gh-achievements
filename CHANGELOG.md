@@ -8,6 +8,8 @@
 - Fixed: Pull Shark blamed "more than 1000 PRs" whenever the pull request list was incomplete.
 - Fixed: Starstruck keeps the stars of the repository GitHub names when listing your own repositories fails.
 - Fixed: the site kept a result with failed counts for an hour or more. It now retries after a minute.
+- Fixed: links to achievement pages in a profile README are no longer taken for earned badges. Thanks to [@Muguett-DBY](https://github.com/Muguett-DBY).
+- The site answers AI agents in Markdown (`Accept: text/markdown`) and has about, contact and privacy pages.
 - Built with Go 1.27.5 (v0.2.0 used 1.25.0), which brings later security fixes in Go's standard library.
 
 ## v0.2.0
