@@ -1,0 +1,26 @@
+name: Vulnerabilities
+
+# Known vulnerabilities in Go's standard library and our modules that this code reaches.
+# Separate from Tests: a new advisory should not make an unrelated pull request look broken.
+# The fix is usually a newer Go version in go.mod, which the release build uses too.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ["go.mod", "go.sum", ".github/workflows/vulncheck.yml"]
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
