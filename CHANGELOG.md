@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.3.0
 
 - Faster reports: requests run at the same time, the most starred repository takes one request instead of one per 100 repositories, and accounts with more than 1000 merged pull requests no longer load a list that cannot be used.
 - Fixed: counts always come from github.com, also when `GH_HOST` or your gh config points to a GitHub Enterprise server.
@@ -8,6 +8,7 @@
 - Fixed: Pull Shark blamed "more than 1000 PRs" whenever the pull request list was incomplete.
 - Fixed: Starstruck keeps the stars of the repository GitHub names when listing your own repositories fails.
 - Fixed: the site kept a result with failed counts for an hour or more. It now retries after a minute.
+- Built with Go 1.27.5 (v0.2.0 used 1.25.0), which brings later security fixes in Go's standard library.
 
 ## v0.2.0
 
