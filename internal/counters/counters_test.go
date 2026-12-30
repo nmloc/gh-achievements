@@ -2,6 +2,7 @@ package counters
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -237,6 +238,49 @@ func TestRepoStars_goneIsTellableFromAFailure(t *testing.T) {
 			if _, err := s.RepoStars("o/r"); err == nil || errors.Is(err, ErrRepoGone) != want {
 				t.Errorf("%s, HTTP %d: %v", name, status, err)
 			}
+		}
+	}
+}
+
+func TestMergedPRs_stopsPagingPastTheSearchCap(t *testing.T) {
+	// Search lists 1000 at most, and an incomplete list cannot be calibrated: past the cap
+	// the other nine pages cost about ten seconds and were thrown away.
+	for total, wantCalls := range map[int]int{SearchCap + 1: 1, SearchCap: 2} {
+		calls := 0
+		fakeGitHubAPI(t, func(*http.Request) (int, string) {
+			calls++
+			return 200, fmt.Sprintf(`{"data": {"search": {"issueCount": %d, "pageInfo": {"hasNextPage": %t, "endCursor": "c"},
+				"nodes": [{"number": %d, "mergedAt": "2020-01-01T00:00:00Z", "repository": {"nameWithOwner": "o/r"}}]}}}`, total, calls == 1, calls)
+		})
+		s, err := NewWithToken("gho_test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		prs, err := s.MergedPRs("octo")
+		if err != nil || prs.Total != total || prs.IsComplete() || calls != wantCalls {
+			t.Errorf("total %d: %+v, %v after %d calls, want %d", total, prs, err, calls, wantCalls)
+		}
+	}
+}
+
+func TestMaxOwnedStars_asksOnceForTheMostStarred(t *testing.T) {
+	for _, c := range []struct {
+		body, repo string
+		stars      int
+		fails      bool
+	}{
+		{`{"data": {"repositoryOwner": {"repositories": {"nodes": [{"nameWithOwner": "octo/big", "stargazerCount": 40}]}}}}`, "octo/big", 40, false},
+		{`{"data": {"repositoryOwner": {"repositories": {"nodes": []}}}}`, "", 0, false},
+		{`{"data": {"repositoryOwner": null}}`, "", 0, true},
+	} {
+		hosts := fakeGitHubAPI(t, func(*http.Request) (int, string) { return 200, c.body })
+		s, err := NewWithToken("gho_test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		stars, repo, err := s.MaxOwnedStars("octo")
+		if stars != c.stars || repo != c.repo || (err != nil) != c.fails || len(*hosts) != 1 {
+			t.Errorf("%s: %d %q %v after %d calls", c.body, stars, repo, err, len(*hosts))
 		}
 	}
 }

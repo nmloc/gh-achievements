@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Faster reports: requests run at the same time, the most starred repository takes one request instead of one per 100 repositories, and accounts with more than 1000 merged pull requests no longer load a list that cannot be used.
 - Fixed: counts always come from github.com, also when `GH_HOST` or your gh config points to a GitHub Enterprise server.
 - Fixed: an expired or wrong gh token no longer fails every count. The report falls back to public data and says why; without a username, the error names the real cause.
 - Fixed: Pull Shark blamed "more than 1000 PRs" whenever the pull request list was incomplete.

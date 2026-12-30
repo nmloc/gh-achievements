@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/nmloc/gh-achievements/internal/counters"
 	"github.com/nmloc/gh-achievements/internal/fixtures"
@@ -405,5 +407,47 @@ func TestIncomplete_onlyWhenARetryCouldHelp(t *testing.T) {
 		if r := build(t, "brannon", counts); r.Incomplete != c.want {
 			t.Errorf("%s: Incomplete = %v, want %v", name, r.Incomplete, c.want)
 		}
+	}
+}
+
+// meetingCounts answers only once all three counts are in flight together.
+type meetingCounts struct {
+	*fakeCounts
+	meet *sync.WaitGroup
+}
+
+func (m meetingCounts) MergedPRs(u string) (counters.MergedPRs, error) {
+	m.meet.Done()
+	m.meet.Wait()
+	return m.fakeCounts.MergedPRs(u)
+}
+
+func (m meetingCounts) MaxOwnedStars(u string) (int, string, error) {
+	m.meet.Done()
+	m.meet.Wait()
+	return m.fakeCounts.MaxOwnedStars(u)
+}
+
+func (m meetingCounts) Facts(u string, f []string) (*counters.Facts, error) {
+	m.meet.Done()
+	m.meet.Wait()
+	return m.fakeCounts.Facts(u, f)
+}
+
+func TestBuild_countsRunAtTheSameTime(t *testing.T) {
+	m := meetingCounts{&fakeCounts{Authed: true, PRs: brannonPRs(155), FactsValue: &counters.Facts{}}, new(sync.WaitGroup)}
+	m.meet.Add(3)
+	done := make(chan error, 1)
+	go func() {
+		_, err := Build("brannon", fixtures.Official{}, m)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the counts wait for each other")
 	}
 }

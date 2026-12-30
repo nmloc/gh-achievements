@@ -184,7 +184,8 @@ func (a *authed) MergedPRs(user string) (MergedPRs, error) {
 				all = append(all, *n)
 			}
 		}
-		if !resp.Search.PageInfo.HasNextPage {
+		// Past the cap the list can never be complete, so the rest of it is no use.
+		if !resp.Search.PageInfo.HasNextPage || total > SearchCap {
 			break
 		}
 		vars["after"] = resp.Search.PageInfo.EndCursor
@@ -213,21 +214,40 @@ func maxStars(repos []repo) (int, string) {
 	return best, name
 }
 
+// repositoryOwner rather than user: an organization can be looked up too. PUBLIC because
+// that is what the anonymous API lists.
+const mostStarredQuery = `
+query($login: String!) {
+  repositoryOwner(login: $login) {
+    repositories(first: 1, privacy: PUBLIC, isFork: false, ownerAffiliations: [OWNER],
+                 orderBy: {field: STARGAZERS, direction: DESC}) {
+      nodes { nameWithOwner stargazerCount }
+    }
+  }
+}`
+
 func (a *authed) MaxOwnedStars(user string) (int, string, error) {
-	var all []repo
-	for page := 1; ; page++ {
-		var repos []repo
-		path := fmt.Sprintf("users/%s/repos?type=owner&per_page=100&page=%d", url.PathEscape(user), page)
-		if err := a.rest.Get(path, &repos); err != nil {
-			return 0, "", fmt.Errorf("listing repositories: %w", err)
-		}
-		all = append(all, repos...)
-		if len(repos) < 100 {
-			break
+	var resp struct {
+		RepositoryOwner *struct {
+			Repositories struct {
+				Nodes []struct {
+					NameWithOwner  string
+					StargazerCount int
+				}
+			}
 		}
 	}
-	stars, name := maxStars(all)
-	return stars, name, nil
+	if err := a.gql.Do(mostStarredQuery, map[string]interface{}{"login": user}, &resp); err != nil {
+		return 0, "", fmt.Errorf("finding the most starred repository: %w", err)
+	}
+	if resp.RepositoryOwner == nil {
+		return 0, "", errors.New("finding the most starred repository: no such account")
+	}
+	if len(resp.RepositoryOwner.Repositories.Nodes) == 0 {
+		return 0, "", nil
+	}
+	top := resp.RepositoryOwner.Repositories.Nodes[0]
+	return top.StargazerCount, top.NameWithOwner, nil
 }
 
 func (a *authed) RepoStars(fullName string) (int, error) {
