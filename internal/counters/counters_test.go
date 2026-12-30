@@ -149,3 +149,94 @@ func TestNewWithToken_writesNoRequestLogEvenWithGHDebug(t *testing.T) {
 		t.Fatalf("GH_DEBUG wrote a request log for a user token (token %q must never reach it):\n%s", token, logged)
 	}
 }
+
+// fakeGitHubAPI answers every request New's clients make, with no gh config and no gh
+// binary, and records the hosts they called.
+func fakeGitHubAPI(t *testing.T, answer func(*http.Request) (int, string)) *[]string {
+	t.Helper()
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_HOST"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("GH_PATH", filepath.Join(t.TempDir(), "no-gh"))
+	originalRead, originalTransport := config.Read, http.DefaultTransport
+	t.Cleanup(func() { config.Read, http.DefaultTransport = originalRead, originalTransport })
+	config.Read = func(*config.Config) (*config.Config, error) { return config.ReadFromString(""), nil }
+	hosts := &[]string{}
+	http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		*hosts = append(*hosts, req.URL.Host)
+		status, body := answer(req)
+		if status == 0 {
+			return nil, errors.New("network down")
+		}
+		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+	})
+	return hosts
+}
+
+func TestNew_usesGitHubComWhateverTheDefaultHost(t *testing.T) {
+	// Regression: with GH_HOST set to an Enterprise server, counts went there while the
+	// badges came from github.com.
+	hosts := fakeGitHubAPI(t, func(*http.Request) (int, string) { return 200, `{"login": "octo", "stargazers_count": 7}` })
+	t.Setenv("GH_HOST", "ghe.example.com")
+	t.Setenv("GH_ENTERPRISE_TOKEN", "enterprise")
+	t.Setenv("GH_TOKEN", "gho_test")
+	s, login, err := New()
+	if err != nil || login != "octo" || !s.IsAuthenticated() {
+		t.Fatalf("New = %v, %q, %v", s, login, err)
+	}
+	if _, err := s.RepoStars("o/r"); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range *hosts {
+		if h != "api.github.com" {
+			t.Errorf("called %s", h)
+		}
+	}
+}
+
+func TestNew_withoutATokenIsPublic(t *testing.T) {
+	hosts := fakeGitHubAPI(t, func(*http.Request) (int, string) { return 200, `{}` })
+	s, login, err := New()
+	if s.IsAuthenticated() || login != "" || !errors.Is(err, ErrNotSignedIn) || len(*hosts) != 0 {
+		t.Fatalf("New = %v, %q, %v, called %v", s, login, err, *hosts)
+	}
+}
+
+func TestNew_aRejectedTokenFallsBackToPublicAndSaysSo(t *testing.T) {
+	// Regression: an expired token failed every count instead of using public data.
+	fakeGitHubAPI(t, func(*http.Request) (int, string) { return 401, `{"message": "Bad credentials"}` })
+	t.Setenv("GH_TOKEN", "expired")
+	s, login, err := New()
+	if s.IsAuthenticated() || login != "" || !errors.Is(err, ErrTokenRejected) {
+		t.Fatalf("New = %v, %q, %v", s, login, err)
+	}
+}
+
+func TestNew_aTokenThatCannotReadTheUserStillCounts(t *testing.T) {
+	// GitHub Actions' token answers 403 on /user but can search; a network failure says
+	// nothing about the token either.
+	for _, status := range []int{403, 0} {
+		fakeGitHubAPI(t, func(*http.Request) (int, string) { return status, `{"message": "no"}` })
+		t.Setenv("GH_TOKEN", "ghs_actions")
+		s, login, err := New()
+		if !s.IsAuthenticated() || login != "" || err == nil || errors.Is(err, ErrTokenRejected) || errors.Is(err, ErrNotSignedIn) {
+			t.Errorf("status %d: New = %v, %q, %v", status, s, login, err)
+		}
+	}
+}
+
+func TestRepoStars_goneIsTellableFromAFailure(t *testing.T) {
+	for status, want := range map[int]bool{404: true, 451: true, 403: false, 502: false} {
+		fakeGitHubAPI(t, func(*http.Request) (int, string) { return status, `{"message": "no"}` })
+		authed, err := NewWithToken("gho_test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, s := range map[string]Source{"authed": authed, "public": newPublic()} {
+			if _, err := s.RepoStars("o/r"); err == nil || errors.Is(err, ErrRepoGone) != want {
+				t.Errorf("%s, HTTP %d: %v", name, status, err)
+			}
+		}
+	}
+}

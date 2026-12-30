@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: counts always come from github.com, also when `GH_HOST` or your gh config points to a GitHub Enterprise server.
+- Fixed: an expired or wrong gh token no longer fails every count. The report falls back to public data and says why; without a username, the error names the real cause.
+- Fixed: Pull Shark blamed "more than 1000 PRs" whenever the pull request list was incomplete.
+- Fixed: Starstruck keeps the stars of the repository GitHub names when listing your own repositories fails.
+- Fixed: the site kept a result with failed counts for an hour or more. It now retries after a minute.
+
 ## v0.2.0
 
 - Web checker at [gh-achievements.vercel.app/check/](https://gh-achievements.vercel.app/check/): public data for any username, or sign in with GitHub to include private repositories. The sign-in token is used for one check and revoked at once; nothing is stored.

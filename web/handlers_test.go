@@ -474,3 +474,20 @@ func TestPrivate_slowExchangeIsATimeoutWithNothingToRevoke(t *testing.T) {
 	}
 	leakCheck(t, w, logs)
 }
+
+func TestResult_anIncompleteReportIsCachedBriefly(t *testing.T) {
+	// Regression: a report with failed counts was cached like a good one, for an hour
+	// fresh and a day stale.
+	c, _ := testConfig(t, nil)
+	counts := fixtures.TorvaldsDemo()
+	counts.PRsErr = errors.New("HTTP 403: secondary rate limit")
+	c.NewCounts = func(string) (counters.Source, error) { return counts, nil }
+	w := httptest.NewRecorder()
+	c.Result(w, httptest.NewRequest("GET", "/result?u=torvalds", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "could not count") {
+		t.Fatalf("status %d", w.Code)
+	}
+	if cc := w.Header().Get("Cache-Control"); cc != "public, s-maxage=60" {
+		t.Fatalf("Cache-Control = %q", cc)
+	}
+}

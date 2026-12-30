@@ -77,13 +77,18 @@ type Counts struct {
 	RepoStar   map[string]int
 	RepoErr    map[string]error // RepoStars fails for these
 	FactsValue *counters.Facts
+	PRsErr     error // MergedPRs fails with it
+	OwnedErr   error // MaxOwnedStars fails with it
+	FactsErr   error // Facts fails with it
 }
 
-func (c *Counts) IsAuthenticated() bool                           { return c.Authed }
-func (c *Counts) MergedPRs(string) (counters.MergedPRs, error)    { return c.PRs, nil }
-func (c *Counts) MaxOwnedStars(string) (int, string, error)       { return c.Owned, c.OwnedRepo, nil }
-func (c *Counts) RepoStars(repo string) (int, error)              { return c.RepoStar[repo], c.RepoErr[repo] }
-func (c *Counts) Facts(string, []string) (*counters.Facts, error) { return c.FactsValue, nil }
+func (c *Counts) IsAuthenticated() bool                        { return c.Authed }
+func (c *Counts) MergedPRs(string) (counters.MergedPRs, error) { return c.PRs, c.PRsErr }
+func (c *Counts) MaxOwnedStars(string) (int, string, error)    { return c.Owned, c.OwnedRepo, c.OwnedErr }
+func (c *Counts) RepoStars(repo string) (int, error)           { return c.RepoStar[repo], c.RepoErr[repo] }
+func (c *Counts) Facts(string, []string) (*counters.Facts, error) {
+	return c.FactsValue, c.FactsErr
+}
 
 // TorvaldsDemo is the README demo: @torvalds's real official pages, with counts fixed
 // at the values the live CLI returned on the catalog's verification date.
