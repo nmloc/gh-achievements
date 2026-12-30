@@ -1,0 +1,30 @@
+# Weekly version updates. dependabot-automerge.yml merges minor and patch updates once Tests
+# pass; major updates wait for a person. Security updates are switched on in the repository
+# settings and skip the cooldown.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7 # main deploys to production: let others find a bad release first
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      go-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions-minor-and-patch:
+        update-types: [minor, patch]
