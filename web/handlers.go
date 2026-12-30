@@ -184,7 +184,11 @@ func (c *Config) Result(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "internal", "Something broke on our side. Please try again.")
 		return
 	}
-	w.Header().Set("Cache-Control", "public, s-maxage=3600, stale-while-revalidate=86400")
+	cache := "public, s-maxage=3600, stale-while-revalidate=86400"
+	if rep.Incomplete { // GitHub failed some counts: retry soon, like the error pages
+		cache = "public, s-maxage=60"
+	}
+	w.Header().Set("Cache-Control", cache)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(body)
 }

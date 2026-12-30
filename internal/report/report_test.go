@@ -248,6 +248,9 @@ func TestOneFailedHistory_degradesOnlyItsRow(t *testing.T) {
 	if ps := row(t, r, "pull-shark"); ps.Source != progress.Calibrated {
 		t.Fatalf("pull shark lost its calibration: %+v", ps)
 	}
+	if !r.Incomplete {
+		t.Fatal("a failed history left the report marked complete")
+	}
 }
 
 // panicDetail panics (with a recognisable value) when asked for one badge's history.
@@ -345,6 +348,62 @@ func TestIsWarning_flagsFailuresAndNotInformation(t *testing.T) {
 	} {
 		if IsWarning(note) {
 			t.Errorf("%q is not a warning", note)
+		}
+	}
+}
+
+func TestPullShark_shortListingUnderTheCapDoesNotBlameTheCap(t *testing.T) {
+	// Regression: any incomplete listing claimed "more than 1000 PRs", even with 12.
+	prs := counters.MergedPRs{Total: 12, Refs: []string{"a/b#1"}}
+	r := build(t, "brannon", &fakeCounts{Authed: true, PRs: prs, FactsValue: &counters.Facts{}})
+	notes := strings.Join(row(t, r, "pull-shark").Notes, "\n")
+	if strings.Contains(notes, "1000") || !strings.Contains(notes, "listed 1 of 12") {
+		t.Fatalf("notes = %q", notes)
+	}
+}
+
+func TestStarstruck_failedOwnedListingKeepsTheNamedRepo(t *testing.T) {
+	// Regression: the stars already read for the repository GitHub names were dropped.
+	counts := &fakeCounts{Authed: true, FactsValue: &counters.Facts{}, OwnedErr: errors.New("HTTP 502"),
+		RepoStar: map[string]int{"enzymejs/enzyme": 19900}}
+	ss := row(t, build(t, "ljharb", counts), "starstruck")
+	if ss.Standing == nil || ss.Standing.Count != 19900 || ss.Source != progress.Counted {
+		t.Fatalf("got %+v %+v", ss, ss.Standing)
+	}
+	notes := strings.Join(ss.Notes, "\n")
+	if !strings.Contains(notes, "HTTP 502") || !strings.Contains(notes, "enzymejs/enzyme (named in GitHub's history) has 19900 stars") {
+		t.Fatalf("notes = %q", notes)
+	}
+}
+
+func TestStarstruck_failedOwnedListingWithNothingNamedShowsNoCount(t *testing.T) {
+	counts := &fakeCounts{Authed: true, FactsValue: &counters.Facts{}, OwnedErr: errors.New("HTTP 502")}
+	if ss := row(t, build(t, "sindresorhus", counts), "starstruck"); ss.Standing != nil || !IsWarning(ss.Notes[0]) {
+		t.Fatalf("got %+v %+v", ss, ss.Standing)
+	}
+}
+
+func TestIncomplete_onlyWhenARetryCouldHelp(t *testing.T) {
+	ok := func() *fakeCounts { return &fakeCounts{Authed: true, FactsValue: &counters.Facts{}} }
+	boom := errors.New("HTTP 502")
+	for name, c := range map[string]struct {
+		edit func(*fakeCounts)
+		want bool
+	}{
+		"all answered":       {func(*fakeCounts) {}, false},
+		"pull requests fail": {func(c *fakeCounts) { c.PRsErr = boom }, true},
+		"owned repos fail":   {func(c *fakeCounts) { c.OwnedErr = boom }, true},
+		"facts fail":         {func(c *fakeCounts) { c.FactsErr = boom }, true},
+		"named repo fails":   {func(c *fakeCounts) { c.RepoErr = map[string]error{"github/gh-models": boom} }, true},
+		// Gone for good: a retry gives the same report.
+		"named repo deleted": {func(c *fakeCounts) {
+			c.RepoErr = map[string]error{"github/gh-models": fmt.Errorf("reading it: %w", counters.ErrRepoGone)}
+		}, false},
+	} {
+		counts := ok()
+		c.edit(counts)
+		if r := build(t, "brannon", counts); r.Incomplete != c.want {
+			t.Errorf("%s: Incomplete = %v, want %v", name, r.Incomplete, c.want)
 		}
 	}
 }

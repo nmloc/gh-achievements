@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"runtime/debug"
 
-	"github.com/cli/go-gh/v2/pkg/api"
 	"github.com/cli/go-gh/v2/pkg/term"
 
 	"github.com/nmloc/gh-achievements/internal/counters"
@@ -70,17 +69,18 @@ func run(args []string) error {
 		return errors.New("give at most one username")
 	}
 
-	counts := counters.New()
 	user := fs.Arg(0)
 	if user != "" && !official.IsLogin(user) {
 		return fmt.Errorf("%q is not a GitHub username", user)
 	}
+	counts, login, loginErr := counters.New()
 	if user == "" {
-		login, err := currentLogin()
-		if err != nil {
-			return errors.New("no username given and not signed in to gh: run `gh achievements <username>` or `gh auth login`")
+		if login == "" {
+			return noLoginError(loginErr)
 		}
 		user = login
+	} else if errors.Is(loginErr, counters.ErrTokenRejected) {
+		fmt.Fprintf(os.Stderr, "gh-achievements: %v. Showing public data only.\n", loginErr)
 	}
 
 	r, err := report.Build(user, official.NewClient(), counts)
@@ -144,16 +144,12 @@ func buildVersion() string {
 	return version
 }
 
-func currentLogin() (string, error) {
-	rest, err := api.DefaultRESTClient()
-	if err != nil {
-		return "", err
+// noLoginError explains why there is no account to show when no username was given.
+func noLoginError(err error) error {
+	if errors.Is(err, counters.ErrNotSignedIn) {
+		return errors.New("no username given and not signed in to gh: run `gh achievements <username>` or `gh auth login`")
 	}
-	var me struct{ Login string }
-	if err := rest.Get("user", &me); err != nil {
-		return "", err
-	}
-	return me.Login, nil
+	return fmt.Errorf("no username given: %w", err)
 }
 
 // reorder puts flags before the username, so `gh achievements torvalds --json` works:

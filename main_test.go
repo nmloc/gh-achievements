@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nmloc/gh-achievements/internal/counters"
 )
 
 func TestReorder_flagsAfterTheUsername(t *testing.T) {
@@ -48,5 +51,22 @@ func TestStarOnce_aMarkerThatExistsPrintsNothing(t *testing.T) {
 	starOnce(&out, false, marker)
 	if out.Len() != 0 {
 		t.Fatalf("printed %q although it had asked before", out.String())
+	}
+}
+
+func TestNoLoginError_saysWhyThereIsNoAccount(t *testing.T) {
+	// Regression: an expired token and a network failure both read "not signed in to gh".
+	for _, c := range []struct {
+		err        error
+		want, lack string
+	}{
+		{counters.ErrNotSignedIn, "not signed in", "rejected"},
+		{counters.ErrTokenRejected, "rejected", "not signed in"},
+		{errors.New("network down"), "network down", "not signed in"},
+	} {
+		got := noLoginError(c.err).Error()
+		if !strings.Contains(got, c.want) || strings.Contains(got, c.lack) {
+			t.Errorf("%v: %q", c.err, got)
+		}
 	}
 }

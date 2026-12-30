@@ -2,6 +2,7 @@
 package report
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -55,6 +56,9 @@ type Report struct {
 	CatalogVerified    string         `json:"catalogVerified"`
 	Achievements       []Row          `json:"achievements"`
 	Highlights         []HighlightRow `json:"highlights"`
+	// Incomplete is true when a request failed in a way a retry could fix, so the report
+	// should not be kept for long. A repository that is gone does not count.
+	Incomplete bool `json:"-"`
 }
 
 // Official is where GitHub's own data comes from.
@@ -90,7 +94,7 @@ func Build(user string, off Official, counts counters.Source) (*Report, error) {
 		CatalogVerified:    catalog.LastVerified,
 	}
 	b := builder{user: user, counts: counts, facts: facts, factsErr: factsErr, hidden: profile.Hidden,
-		listed: listed, detailErrs: detailErrs}
+		listed: listed, detailErrs: detailErrs, incomplete: factsErr != nil || len(detailErrs) > 0}
 
 	known := map[string]bool{}
 	for _, a := range catalog.Achievements {
@@ -121,6 +125,7 @@ func Build(user string, off Official, counts counters.Source) (*Report, error) {
 		}
 		r.Highlights = append(r.Highlights, HighlightRow{Name: h.Name, Earned: has})
 	}
+	r.Incomplete = b.incomplete
 	return r, nil
 }
 
@@ -171,6 +176,7 @@ type builder struct {
 	hidden     bool
 	listed     map[string]bool // slugs the profile shows as earned
 	detailErrs map[string]error
+	incomplete bool // see Report.Incomplete
 
 	prsOnce sync.Once
 	prs     counters.MergedPRs
@@ -257,6 +263,7 @@ func (b *builder) stand(row *Row, count int, source progress.Source) {
 func (b *builder) pullShark(row *Row) {
 	prs, err := b.mergedPRs()
 	if err != nil {
+		b.incomplete = true
 		row.Notes = append(row.Notes, "could not count: "+err.Error())
 		return
 	}
@@ -280,8 +287,10 @@ func (b *builder) pullShark(row *Row) {
 		switch {
 		case !b.counts.IsAuthenticated():
 			row.Notes = append(row.Notes, "run `gh auth login` to check this against GitHub's milestones")
+		case prs.Total > counters.SearchCap:
+			row.Notes = append(row.Notes, fmt.Sprintf("more than %d PRs: search cannot list them all, so this is not checked", counters.SearchCap))
 		case !prs.IsComplete():
-			row.Notes = append(row.Notes, "more than 1000 PRs: search cannot list them all, so this is not checked")
+			row.Notes = append(row.Notes, fmt.Sprintf("GitHub's search listed %d of %d PRs, so this is not checked", len(prs.Refs), prs.Total))
 		}
 	}
 	if cal == nil {
@@ -312,6 +321,7 @@ func (b *builder) starstruck(row *Row) {
 			seen[m.Repo] = true
 			stars, err := b.counts.RepoStars(m.Repo)
 			if err != nil { // e.g. deleted since: the others still count
+				b.incomplete = b.incomplete || !errors.Is(err, counters.ErrRepoGone)
 				row.Notes = append(row.Notes, fmt.Sprintf("could not read %s: %v", m.Repo, err))
 				continue
 			}
@@ -322,10 +332,14 @@ func (b *builder) starstruck(row *Row) {
 	}
 	stars, repo, err := b.counts.MaxOwnedStars(b.user)
 	if err != nil {
+		b.incomplete = true
 		row.Notes = append(row.Notes, "could not count: "+err.Error())
-		return
+		if best < 0 {
+			return
+		}
+		// The repository GitHub names was read, so its stars still stand.
 	}
-	if repo != "" && stars > best {
+	if err == nil && repo != "" && stars > best {
 		best, bestRepo, named = stars, repo, false
 	}
 	// The star count is live API data even for a repository GitHub's history names.

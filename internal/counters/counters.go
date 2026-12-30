@@ -30,6 +30,9 @@ type MergedPRs struct {
 	Refs  []string // "owner/repo#123", oldest merge first; may be shorter than Total
 }
 
+// SearchCap is how many results GitHub's search lists, however many it counts.
+const SearchCap = 1000
+
 // IsComplete reports whether every merged PR was listed, which calibration needs.
 func (m MergedPRs) IsComplete() bool { return len(m.Refs) == m.Total }
 
@@ -42,17 +45,70 @@ type Source interface {
 	Facts(user string, flagFields []string) (*Facts, error) // nil without a token
 }
 
-// New returns a Source using the gh login when there is one.
-func New() Source {
-	rest, err := api.DefaultRESTClient()
+var (
+	// ErrNotSignedIn means gh has no github.com token.
+	ErrNotSignedIn = errors.New("not signed in to gh")
+	// ErrTokenRejected means gh has a github.com token, but it is expired, revoked or wrong.
+	ErrTokenRejected = errors.New("GitHub rejected your gh token: check GH_TOKEN, or run `gh auth login -h github.com`")
+	// ErrRepoGone means a repository was deleted, made private or taken down: asking again
+	// will not help.
+	ErrRepoGone = errors.New("repository not available")
+)
+
+// New returns a Source using the gh login for github.com, and that login. The Source always
+// works: without a usable token it counts public data. login is "" when err says why it is
+// not known; any error other than ErrNotSignedIn and ErrTokenRejected leaves the token in use,
+// since a token that cannot read /user (GitHub Actions' own) can still count.
+func New() (src Source, login string, err error) {
+	// Always github.com, where the badges are: GH_HOST or an Enterprise-only gh config would
+	// otherwise send the counts to another server.
+	opts := api.ClientOptions{Host: "github.com"}
+	rest, err := api.NewRESTClient(opts)
 	if err != nil {
-		return newPublic()
+		return newPublic(), "", ErrNotSignedIn
 	}
-	gql, err := api.DefaultGraphQLClient()
+	gql, err := api.NewGraphQLClient(opts)
 	if err != nil {
-		return newPublic()
+		return newPublic(), "", ErrNotSignedIn
 	}
-	return &authed{rest: rest, gql: gql}
+	var me struct{ Login string }
+	if err := rest.Get("user", &me); err != nil {
+		if httpStatus(err) == http.StatusUnauthorized {
+			return newPublic(), "", ErrTokenRejected
+		}
+		return &authed{rest: rest, gql: gql}, "", fmt.Errorf("reading your GitHub account: %w", err)
+	}
+	return &authed{rest: rest, gql: gql}, me.Login, nil
+}
+
+// statusError is an unexpected HTTP status from the public API.
+type statusError struct {
+	path   string
+	status int
+}
+
+func (e *statusError) Error() string { return fmt.Sprintf("GET %s: HTTP %d", e.path, e.status) }
+
+// httpStatus is the HTTP status behind an API error, or 0 when there is none.
+func httpStatus(err error) int {
+	var he *api.HTTPError
+	var se *statusError
+	switch {
+	case errors.As(err, &he):
+		return he.StatusCode
+	case errors.As(err, &se):
+		return se.status
+	}
+	return 0
+}
+
+// repoError words a failed repository read, marking one that is gone for good.
+func repoError(fullName string, err error) error {
+	switch httpStatus(err) {
+	case http.StatusNotFound, http.StatusUnavailableForLegalReasons:
+		return fmt.Errorf("%w (HTTP %d)", ErrRepoGone, httpStatus(err))
+	}
+	return fmt.Errorf("reading %s: %w", fullName, err)
 }
 
 // NewWithToken counts with an explicit token: the site's bot token, or a signed-in
@@ -177,7 +233,7 @@ func (a *authed) MaxOwnedStars(user string) (int, string, error) {
 func (a *authed) RepoStars(fullName string) (int, error) {
 	var r repo
 	if err := a.rest.Get("repos/"+fullName, &r); err != nil {
-		return 0, fmt.Errorf("reading %s: %w", fullName, err)
+		return 0, repoError(fullName, err)
 	}
 	return r.StargazersCount, nil
 }
@@ -244,7 +300,7 @@ func (p *public) get(path string, v interface{}) error {
 		return ErrRateLimited
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET %s: HTTP %d", path, resp.StatusCode)
+		return &statusError{path: path, status: resp.StatusCode}
 	}
 	return json.NewDecoder(resp.Body).Decode(v)
 }
@@ -284,7 +340,7 @@ func (p *public) MaxOwnedStars(user string) (int, string, error) {
 func (p *public) RepoStars(fullName string) (int, error) {
 	var r repo
 	if err := p.get("repos/"+fullName, &r); err != nil {
-		return 0, fmt.Errorf("reading %s: %w", fullName, err)
+		return 0, repoError(fullName, err)
 	}
 	return r.StargazersCount, nil
 }
