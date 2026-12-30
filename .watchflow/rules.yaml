@@ -1,0 +1,23 @@
+# Rules for the Watchflow GitHub App (https://watchflow.dev). It reads this file from main only.
+# Every rule fits a repository with one maintainer: no approvals, linked issues or code owners.
+rules:
+  - description: "PR titles follow conventional commits, e.g. fix(site): keep the menu open"
+    enabled: true
+    severity: medium
+    event_types: ["pull_request"]
+    parameters:
+      title_pattern: '^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([a-z0-9 ,/-]+\))?!?: \S'
+
+  - description: "PR descriptions say what changed and why (at least 50 characters)"
+    enabled: true
+    severity: medium
+    event_types: ["pull_request"]
+    parameters:
+      min_description_length: 50
+
+  - description: "Review comment threads are resolved before merge"
+    enabled: true
+    severity: high
+    event_types: ["pull_request"]
+    parameters:
+      block_on_unresolved_comments: true
